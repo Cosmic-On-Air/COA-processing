@@ -16,7 +16,7 @@ Description:
 
 Cosmic On Air (cosmic-on-air.org; cosmiconair@gmail.com)
 
-Version: 11 Oct 2026
+Version: 18 December 2026
 
 Contributors:
 C. Briand, Laboratory for Space Studies and Instrumentation in Astrophysics, Observatoire de Paris, France
@@ -42,6 +42,9 @@ from plotly.subplots import make_subplots
 import plotly.graph_objects as go
 import numpy as np
 from scipy.signal import butter, filtfilt
+
+import read_detector_files as rd
+# import read_flight_files as rf
 
 # version of script is indicated in processed log files
 VERSION = "v1"
@@ -268,38 +271,7 @@ def read_raw_log(log_filename,
 
     ##############################################################
     #Detector Data processing
-
-    if detector != "UNKNOWN":
-        lowercase = detector.lower()
-        if "safecast" in lowercase:
-            detector_data = read_safecast_log(log_filename)
-        elif "uct" in lowercase:
-            detector_data = read_uct_data(log_filename)
-        elif "gmc" in lowercase:
-            detector_data = read_otherdata_csv(log_filename, detector="gmc")
-        elif "radiacode" in lowercase:
-            detector_data = read_otherdata_csv(log_filename, detector="radiacode")
-        elif ("rium" in lowercase) or ("radconnect" in lowercase):
-            detector_data = read_otherdata_csv(log_filename, detector="rium")
-        else:
-            raise ValueError("Unknown detector")
-
-    else: # try determine detector by typical file extension
-        ext = log_filename.suffix
-        ext = ext.lower()
-        if ext == ".log":
-            detector_data = read_safecast_log(log_filename)
-            # recover detector name and id
-            data['detector'] = "Safecast"
-            data['detector_serial'] = detector_data['detector_serial']
-        elif ext == ".csv":
-            detector_data = read_otherdata_csv(log_filename)
-            data['detector'] = detector_data['detector']
-        elif ext == ".txt":
-            detector_data = read_uct_data(log_filename)
-            data['detector'] = "UCT"
-        else:
-            raise ValueError("Only data .log or .csv files are accepted")
+    detector_data = read_detector_file(log_filename, detector)
 
     fixed_times, errors = fix_times(detector_data['time'], time_delta)
 
@@ -462,139 +434,17 @@ def read_raw_log(log_filename,
     return data
 
 ####################################################################################################
-def read_safecast_log(log_filename):
-    """
-    Function to read the log data from a Safecast sensor .log file at the given path
-    If gps data is invalid at an entry, entries will store np.nan values
-    If detector data is invalid at an entry, that entry is omitted from the data dictionary
-
+def read_detector_file(filename, detector):
+    """ 
+    Function to read the detector data using the helper functions in the read_detector_files.py
+    script
+    
     Parameters
     ----------
-    log_filename : string of the absolute path to the log file
-
-    Returns
-    -------
-    data : dictionary of the data from the log file, including the following keys:
-        detector_serial, (string)
-        cnt_1mn, cnt_5sc, time, lat, lon, alt (numpy arrays; times are datetime objects)
-        also includes cnt_5s_source and cnt_1min_source string keys. These are either
-        'original' or 'derived'
-    """
-
-    data = {'detector_serial' : "", 'cnt_1mn' : [], 'cnt_5sc' : [],
-            'time' : [], 'lat' : [], 'lon' : [], 'alt' : []}
-
-    data['cnt_1min_source'] = 'original'
-    data['cnt_5s_source'] = 'original'
-    data['detector_native_quantity'] = 'cnt_5s'
-
-    with open(log_filename, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if line.startswith('$BNRDD'):
-                row = line.split(',')
-                if not "A" in row[6]: # not valid detector data
-                    continue
-
-                data['detector_serial'] = row[1].strip()
-                data['time'].append(datetime.strptime(row[2].strip(),'%Y-%m-%dT%H:%M:%SZ'))
-
-                data['cnt_1mn'].append(int(row[3]))
-                data['cnt_5sc'].append(int(row[4]))
-
-                lat, lon, alt = np.nan, np.nan, np.nan
-                # If we use the detector gps data, append it
-                # Else we will replace nan values with flight data
-                if row[12] == 'A':
-                    lat = float(row[7][0:2]) + float(row[7][2:])/60
-                    lon = float(row[9][0:3]) + float(row[9][3:])/60
-                    if row[8] == 'S':
-                        lat*=-1
-                    if row[10] == 'W':
-                        lon*=-1
-                    alt = float(row[11])
-
-                data['lat'].append(lat)
-                data['lon'].append(lon)
-                data['alt'].append(alt)
-
-    #Turn data lists into numpy arrays now that they are at their final size
-    list2arr(data)
-
-    return data
-
-####################################################################################################
-def read_uct_data(data_filename):
-    """
-    Function to read the log data from a Radiacode or GMC sensor (identifies either automatically)
-    Parameters
-    ----------
-    data_filename : string of the absolute path to the log file
-
-    Returns
-    -------
-    data : dictionary of the data from the log file, including the following keys:
-        detector_serial, (string)
-        cnt_1mn, cnt_5sc, time, lat, lon, alt (numpy arrays; times are datetime objects)
-        also includes cnt_5s_source and cnt_1min_source string keys. These are either
-        'original' or 'derived'
-    """
-
-    data = {'detector_serial' : "", 'cnt_1mn' : [], 'cnt_5sc' : [],
-            'time' : [], 'lat' : [], 'lon' : [], 'alt' : []}
-
-    data['cnt_1min_source'] = 'original'
-    data['cnt_5s_source'] = 'original'
-    data['detector_native_quantity'] = 'event_timestamps'
-
-    dt5 = timedelta(seconds=5)
-
-    with open(data_filename, "r", encoding="utf-8", errors="replace") as f:
-        line1 = f.readline()
-        f.readline()
-
-        # the year is later ignored and fitted to actual flight data anyways, but needed by datetime
-        start_time = datetime.strptime("2026 " + line1.strip(), "%Y %d %b %H:%M:%S")
-
-        data['time'].append(start_time)
-        data['cnt_5sc'].append(0)
-        data['cnt_1mn'].append(0)
-
-        # It is assumed that the UCT data gives timestamps for actual triggers
-        # rather than constant interval timestamps with recent cpm
-
-        for line in f:
-            millis = timedelta(milliseconds=int(line.split(',')[0].strip()))
-            time = start_time + millis
-
-            if time - data['time'][-1] > dt5:
-                elapsed5 = int((time - data['time'][-1]).total_seconds() // 5)
-                for i in range(elapsed5):
-                    data['time'].append(data['time'][-1] + dt5)
-
-                    data['cnt_5sc'].append(0)
-                    # cnt_1mn sums previous 60 seconds
-                    data['cnt_1mn'].append(sum(data['cnt_5sc'][-12:]))
-
-                    data['lat'].append(np.nan)
-                    data['lon'].append(np.nan)
-                    data['alt'].append(np.nan)
-
-            data['cnt_5sc'][-1] += 1
-            data['cnt_1mn'][-1] += 1
-
-    #Turn data lists into numpy arrays now that they are at their final size
-    list2arr(data)
-
-    return data
-
-####################################################################################################
-def read_otherdata_csv(data_filename, detector=""):
-    """
-    Function to read the log data from a Radiacode, GMC or Rium sensor (identifies either automatically)
-    Parameters
-    ----------
-    data_filename : string of the absolute path to the log file
-
+    filename : string name of the file to be read
+    
+    detector_type : string detector type (e.g. 'safecast', 'uct', 'gmc', 'rium', 'radiacode')
+    
     Returns
     -------
     data : dictionary of the data from the log file, including the following keys:
@@ -603,158 +453,59 @@ def read_otherdata_csv(data_filename, detector=""):
         also includes cnt_5s_source and cnt_1min_source string keys. These are either
         'original' or 'derived'
     """
-
-    data = {'detector_serial' : "", 'cnt_1mn' : [], 'cnt_5sc' : [],
-            'time' : [], 'lat' : [], 'lon' : [], 'alt' : []}
-
-    data['detector'] = "UNKNOWN"
-    num_lines = 0
-
-    with open(data_filename, "r", encoding="utf-8", errors="replace") as f:
-        line1 = f.readline()
-        if detector != "":
-            line1 = ""
-
-        if detector=="gmc" or "GQ Electronics LLC" in line1:
-            data['detector'] = "GMC"
-            data['cnt_1min_source'] = 'original'
-            data['cnt_5s_source'] = 'derived'
-            data['detector_native_quantity'] = 'cnt_1mn'
-
-            for line in f:
-                num_lines += 1
-                try:
-                    row = line.split(',')
-                    temp_time = None
-                    # try both time formats
-                    for fmt in ("%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M"):
-                        try:
-                            temp_time = datetime.strptime(row[0].strip(), fmt)
-                        except ValueError:
-                            continue
-                    if temp_time is None:
-                        continue # else skip the line
-
-                    cnt_1mn = row[3]
-
-                    if cnt_1mn == "":
-                        continue # skip the line if no temp_cnt
-
-                    data['time'].append(temp_time)
-
-                    data['cnt_1mn'].append(int(cnt_1mn))
-                    data['cnt_5sc'].append(int(cnt_1mn)//12) # //(60/5)
-
-                    data['lat'].append(np.nan)
-                    data['lon'].append(np.nan)
-                    data['alt'].append(np.nan)
-                except ValueError: # e.g. datetime error
-                    continue
-                except IndexError: # e.g. not a data line
-                    continue
-
-        elif detector=="radiacode" or "Time;Timestamp;" in line1 or "Timestamp,Real time," in line1:
-            data['detector'] = "Radiacode"
-            data['cnt_1min_source'] = 'derived'
-            data['cnt_5s_source'] = 'derived'
-            data['detector_native_quantity'] = 'average_cps_over_1_minute'
-
-            for line in f:
-                num_lines += 1
-                try:
-                    row = line.split(';')
-
-                    alt_format = False
-
-                    #strip milliseconds from time (ignore after index 19/20)
-                    try:
-                        temp_time = datetime.strptime(row[0].strip()[:19], "%Y-%m-%d %H:%M:%S")
-                        temp_cnt = row[3]
-                    except:
-                        alt_format = True
-                        row = line.split(',')
-                        try:
-                            temp_time = datetime.strptime(row[1].strip()[:20], "%Y.%m.%d  %H.%M.%S")
-                            temp_cnt = row[2]
-                        except:
-                            temp_time = datetime.strptime(row[0].strip()[:20], "%Y.%m.%d  %H.%M.%S")
-                            temp_cnt = row[1]
-
-                    if temp_cnt == "":
-                        continue
-
-                    data['time'].append(temp_time)
-
-                    if not alt_format:
-                        # in normal format, temp_cnt is average per second
-                        data['cnt_1mn'].append(int(float(temp_cnt)*60))
-                        data['cnt_5sc'].append(int(float(temp_cnt)*5))
-                    else:
-                        if "cps" in temp_cnt: # one format has 'cps' in cell
-                            temp_cnt = float(temp_cnt.split()[0])
-                            data['cnt_1mn'].append(int(temp_cnt*60))
-                            data['cnt_5sc'].append(int(temp_cnt*5))
-                        else:
-                            # in alt format, temp_cnt is cpm
-                            temp_cnt = float(temp_cnt)
-                            data['cnt_1mn'].append(int(temp_cnt))
-                            data['cnt_5sc'].append(int(temp_cnt/20))
-
-                    data['lat'].append(np.nan)
-                    data['lon'].append(np.nan)
-                    data['alt'].append(np.nan)
-                except ValueError: # e.g. datetime error
-                    continue
-                except IndexError: # e.g. not a data line
-                    continue
-
-        elif detector=="rium" or "rium" in str(data_filename).lower():
-            data['detector'] = "Rium"
-            data['cnt_1min_source'] = 'derived'
-            data['cnt_5s_source'] = 'derived'
-            data['detector_native_quantity'] = 'average_cps_over_1_minute'
-
-            for line in f:
-                num_lines += 1
-                try:
-                    row = line.split(',')
-
-                    time = row[0].strip() + " " + row[1].strip()
-
-                    #strip milliseconds from time
-                    temp_time = datetime.strptime(time, "%d/%m/%Y %H:%M:%S")
-
-                    temp_cnt = row[2]
-
-                    if temp_cnt == "":
-                        continue
-                    data['time'].append(temp_time)
-
-                    # rium doesn't correctly use 24hr time
-                    # this is later corrected by the fix_time function
-
-                    data['cnt_1mn'].append(int(float(temp_cnt)*60))
-                    data['cnt_5sc'].append(int(float(temp_cnt)*5))
-
-                    data['lat'].append(np.nan)
-                    data['lon'].append(np.nan)
-                    data['alt'].append(np.nan)
-                except ValueError: # e.g. datetime error
-                    continue
-                except IndexError: # e.g. not a data line
-                    continue
-
-        else:
-            raise Exception("Could not interpret data format of provided .csv file")
-
-    #Turn data lists into numpy arrays now that they are at their final size
-    list2arr(data)
     
-    # if less than 10% of the file was readable, raise an error
-    if len(data['time']) <= 1 or len(data['time']) / num_lines < 0.1:
-        raise Exception("Could not interpret data format of provided .csv file")
-
-    return data
+    detector = detector.lower()
+    detector_data = None
+    errors = []
+    
+    def check_plausible(filename, key, num_lines):
+        # can't compare file size for uct type since it records each event rather than cps
+        # instead just check there are at least 300 entries (5 minutes)
+        if "uct" in key:
+            if len(detector_data['time']) < 300:
+                raise Exception(f"Over 90% of {filename} could not be interpretted with function {key}")
+        
+        # if less than 10% of the file was readable, raise an error
+        else:
+            if len(detector_data['time']) <= 1 or len(detector_data['time']) / num_lines < 0.1:
+                raise Exception(f"Over 90% of {filename} could not be interpretted with function {key}")
+    
+    # get number of lines in the file
+    with open(filename, "rb") as f:
+        num_lines = sum(1 for _ in f)
+    
+    matches = []
+    
+    if detector != "unknown":
+        # get list of functions with matching name
+        for key in rd.functions:
+            alpha = ''.join([char for char in key if char.isalpha()])
+            if alpha in detector:
+                matches.append(key)
+        
+        if len(matches) == 0:
+            raise ValueError("Unknown detector type, no file reader functions exist for it.")
+    else: # elese, try every function
+        matches = rd.functions
+    
+    for key in matches:
+        try:
+            detector_data = rd.functions[key](filename)
+            check_plausible(filename, key, num_lines) 
+            break #success, break from loop
+        except Exception as e:
+            errors.append(e)
+            detector_data = None
+        
+    if detector_data is None:
+        if len(errors) > 0:
+            print("List of read errors from attempts:")
+            for i in range(len(errors)):
+                print(errors[i])
+        
+        raise IOError("Could not read detector log file.")
+            
+    return detector_data
 
 ####################################################################################################
 def read_flight_kml(kml_filename):
