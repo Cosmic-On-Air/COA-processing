@@ -455,7 +455,7 @@ def read_rium1(data_filename):
                 end_time = float(row[9].strip())/1000
                 
                 # convert time from epoch into datetime
-                temp_time = datetime.fromtimestamp(end_time, tz=UTC)
+                temp_time = datetime.fromtimestamp(end_time)
                 
                 # get cps
                 temp_cps = counts / (end_time - start_time)
